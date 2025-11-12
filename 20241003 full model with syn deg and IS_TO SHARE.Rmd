@@ -1,0 +1,175 @@
+
+
+equilibrium
+
+
+
+
+
+```{r simulating 3-class response}
+
+library(deSolve)
+library(tidyr)
+library(tidyverse)
+
+BcLOV_model <- function(t, state, parameters) {
+  with(as.list(c(state, parameters)), {
+    dLs <- -k1 * Ls + k2 * As + s0 - d0*Ls
+    dAs <- k1 * Ls - k2 * As + k3 * Ts - k4 * As + s0 - d0*As
+    dTs <- -k3 * Ts - k5 * Ts + k4 * As  + s0 - d0*Ts
+    dIs <- k5 * Ts + s0 - d0*Is
+    return(list(c(dLs, dAs, dTs, dIs)))
+  })
+}
+
+initial_state <- c(Ls = 1, As = 0, Ts = 0, Is = 0)
+El = -5
+Ela = 1
+Et = -2
+Eta = 2.5
+params <- c(k1 = 10*exp(- Ela + El), k2 = 10*exp(- Ela), k3 = 10*exp(- Eta + Et), 
+           k4 = 10*exp(- Eta), k5 = 0.1*(exp(- Ela + El))^2, s0 = 0.0001, d0=0.0001)
+
+# First part: Calculate equilibrium states
+times <- seq(0, 150000, by = 10000)
+Et_seq <- seq(-10, 2.5, by = 0.1)
+results_list <- list()
+
+for (Et in Et_seq) {
+  params["k3"] <- 10*exp(- Eta + Et)  
+  results <- ode(y = initial_state, times = times, func = BcLOV_model, parms = params)
+  results_list[[paste("Et", Et, sep = "_")]] <- subset(as.data.frame(results))
+}
+
+all_temp_eq <- do.call(rbind, lapply(names(results_list), function(name) {
+  cbind(results_list[[name]], Et = as.numeric(sub("Et_", "", name)))
+}))
+
+all_temp_eq <- pivot_longer(all_temp_eq, cols = c("Ls", "As", "Ts", "Is"), 
+                           names_to = "Population", values_to = "Size")
+
+all_temp_eq$Population[all_temp_eq$Population == "As"] = "Active state"
+all_temp_eq$Population[all_temp_eq$Population == "Ls"] = "Light sensitive state"
+all_temp_eq$Population[all_temp_eq$Population == "Ts"] = "Temperature sensitive state"
+all_temp_eq$Population[all_temp_eq$Population == "Is"] = "Inactive state"
+
+# Debug: Check the data structure
+print("Checking all_temp_eq structure:")
+print(head(all_temp_eq))
+print(paste("Unique Et values:", length(unique(all_temp_eq$Et))))
+print(paste("Unique time values:", paste(unique(all_temp_eq$time), collapse = ", ")))
+print(paste("Unique Population values:", paste(unique(all_temp_eq$Population), collapse = ", ")))
+
+# Second part: Dynamic simulations with corrected filtering
+times <- seq(0, 10, by = 0.05)
+Et_seq <- seq(-10, 2.5, by = 0.1)
+El_seq <- seq(-4, 1, by = 0.1)
+results_list <- list()
+
+for (Et in Et_seq) {
+  # Round Et to avoid floating-point precision issues
+  Et_rounded <- round(Et, 1)
+  
+  # Debug: Check if we can find matching data
+  matching_data <- all_temp_eq[abs(all_temp_eq$Et - Et_rounded) < 0.01 & 
+                              all_temp_eq$time == 150000, ]
+  
+  if (nrow(matching_data) == 0) {
+    cat("No matching data found for Et =", Et_rounded, "\n")
+    next
+  }
+  
+  # Extract equilibrium values with more robust filtering
+  eq_data <- all_temp_eq[abs(all_temp_eq$Et - Et_rounded) < 0.01 & 
+                        all_temp_eq$time == 150000, ]
+  
+  # Get equilibrium values for each population
+  Ls_eq <- eq_data$Size[eq_data$Population == "Light sensitive state"]
+  As_eq <- eq_data$Size[eq_data$Population == "Active state"]
+  Ts_eq <- eq_data$Size[eq_data$Population == "Temperature sensitive state"]
+  Is_eq <- eq_data$Size[eq_data$Population == "Inactive state"]
+  
+  # Check if all values were found
+  if (length(Ls_eq) == 0 || length(As_eq) == 0 || length(Ts_eq) == 0 || length(Is_eq) == 0) {
+    cat("Missing equilibrium data for Et =", Et_rounded, "\n")
+    next
+  }
+  
+  # Update initial state
+  initial_state["Ls"] <- Ls_eq[1]
+  initial_state["As"] <- As_eq[1]
+  initial_state["Ts"] <- Ts_eq[1]
+  initial_state["Is"] <- Is_eq[1]
+  
+  El_list <- list()
+  
+  for (El in El_seq) {
+    params["k3"] <- 10*exp(- Eta + Et)
+    params["k1"] <- 10*exp(- Ela + El)
+    params["k5"] <- 0.1*(exp(- Ela + El))^2
+    
+    results <- ode(y = initial_state, times = times, func = BcLOV_model, parms = params)
+    El_list[[paste("El", El, sep = "_")]] <- subset(as.data.frame(results))
+  }
+  
+  results_list[[paste("Et", Et_rounded, sep = "_")]] <- do.call(rbind, lapply(names(El_list), function(name) {
+    cbind(El_list[[name]], El = as.numeric(sub("El_", "", name)))
+  }))
+  
+  # Progress indicator
+  if (which(Et_seq == Et) %% 10 == 0) {
+    cat("Completed Et =", Et_rounded, "\n")
+  }
+}
+
+print("Simulation completed!")
+print(paste("Number of Et values processed:", length(results_list)))
+
+
+
+all_time_df <- do.call(rbind, lapply(names(results_list), function(name) {
+  cbind(results_list[[name]], Et = as.numeric(sub("Et_", "", name)))
+}))
+all_time_df <- pivot_longer(all_time_df, cols = c("Ls", "As", "Ts", "Is"), names_to = "Population", values_to = "Size")
+
+head(all_time_df)
+
+
+summaryOn_light_temp <- all_time_df %>%
+  group_by(El, Et, time) %>%  # Add time to grouping
+  mutate(total_size = sum(Size)) %>%  # Calculate total for each time point
+  mutate(As_norm = ifelse(Population == "As", Size / total_size, NA))
+
+
+summaryOn_light_temp = subset(summaryOn_light_temp, Population == "As") %>%
+
+  group_by(El, Et) %>%  # Regroup for other calculations
+  mutate(maxAs = max(As_norm)) %>%
+  mutate(Percent_Adaptation = ifelse(
+     maxAs > 0.015,
+    (maxAs - As_norm[time == 10]) / (maxAs - As_norm[time == 0]), 
+    NA
+  ))
+
+### final choice??!!
+ggplot(summaryOn_light_temp, aes(x = -Et, y = El, fill = Percent_Adaptation)) +
+  geom_tile() +
+  scale_fill_gradient2(low = "orange2", high = "purple", midpoint = 0.5, na.value = "grey70") +
+  labs(title = "20250827 photo-thermal response") +
+  theme_minimal() 
+#ggsave("20250908 photo-thermal response_dynamic range_orange_purple_light grey for na.png", device = "png")
+
+ggplot(summaryOn_light_temp, aes(x = -Et, y = El, fill = maxAs)) +
+  geom_tile() +
+  scale_fill_gradient(low = "white", high = "darkgreen") +
+  labs(title = "20250827 photo-thermal response") +
+  theme_minimal()
+#ggsave("20250911 photo-thermal response_dynamic range_green.png", device = "png")
+ggplot(summaryOn_light_temp, aes(x = -Et, y = El, fill = maxAs)) +
+  geom_tile() +
+  scale_fill_gradient(low = "white", high = "forestgreen") +
+  labs(title = "20250827 photo-thermal response") +
+  theme_minimal()
+#ggsave("20250827 photo-thermal response_dynamic range.png", device = "png")
+```
+
